@@ -12,21 +12,31 @@ branding:
 # Define your inputs here.
 inputs:
   api_key:
-    description: API Key for Nativelink
-    required: true
+    description: >-
+      API Key for Nativelink. Required unless cache_url is set. With cache_url,
+      it is sent only when given; leave it out only for a server without API-key
+      authentication.
+    required: false
   account:
-    description: Nativelink Account Name
-    required: true
+    description: >-
+      Nativelink Account Name. Required unless cache_url is set.
+    required: false
   prefix:
-    description: Nativelink Cache Prefix
-    required: true
+    description: >-
+      Nativelink Cache Prefix. Required unless cache_url is set.
+    required: false
   build_system:
     description: 'Build system: bazel or buck2'
     default: bazel
   cache_url:
-    description: Nativelink Cache URL
+    description: >-
+      Nativelink Cache URL. Set this for a self-hosted deployment; account and
+      prefix then become optional, and api_key is needed only if the server uses
+      API keys.
   bes_url:
-    description: Nativelink Build Event Service URL
+    description: >-
+      Nativelink Build Event Service URL. Defaults to NativeLink Cloud when
+      prefix is set; with neither set, no build events are sent.
   bes_results_url:
     description: Nativelink Build Results URL
   scheduler_url:

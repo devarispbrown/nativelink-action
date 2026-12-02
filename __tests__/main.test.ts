@@ -635,3 +635,129 @@ it('Writes buck2 config with a scheduler', async () => {
   const buckconfig = vol.readFileSync('.buckconfig', 'utf-8') as string
   expect(buckconfig).toContain('engine_address = scheduler.example:443')
 })
+
+describe('self-hosted without NativeLink Cloud inputs', () => {
+  beforeEach(() => {
+    vol.reset()
+    vol.mkdirSync(process.cwd(), { recursive: true })
+  })
+
+  afterEach(() => {
+    jest.resetAllMocks()
+  })
+
+  const bazelrc = () =>
+    vol.toJSON()[`${process.cwd()}/.bazelrc`] as string | undefined
+
+  it('needs only cache_url and writes no Cloud endpoints or blank credentials', async () => {
+    const core = makeCore({ cache_url: 'grpcs://cache.example.com' })
+    await run(core)
+    expect(core.setFailed).not.toHaveBeenCalled()
+    expect(bazelrc()).toEqual(`build --remote_cache=grpcs://cache.example.com
+build --remote_timeout=600`)
+  })
+
+  it('sends the api key header when one is given', async () => {
+    const core = makeCore({
+      cache_url: 'grpcs://cache.example.com',
+      api_key: 'self-hosted-key'
+    })
+    await run(core)
+    expect(core.setFailed).not.toHaveBeenCalled()
+    expect(bazelrc()).toEqual(`build --remote_cache=grpcs://cache.example.com
+build --remote_header=x-nativelink-api-key=self-hosted-key
+build --remote_timeout=600`)
+  })
+
+  it('streams build events only to an explicit bes_url', async () => {
+    const core = makeCore({
+      cache_url: 'grpcs://cache.example.com',
+      bes_url: 'grpcs://cache.example.com',
+      bes_results_url: 'https://builds.example.com/invocation'
+    })
+    await run(core)
+    expect(core.setFailed).not.toHaveBeenCalled()
+    expect(bazelrc()).toEqual(`build --remote_cache=grpcs://cache.example.com
+build --bes_backend=grpcs://cache.example.com
+build --bes_results_url=https://builds.example.com/invocation
+build --remote_timeout=600`)
+  })
+
+  it('keeps the Cloud build-event defaults when a custom cache_url comes with Cloud inputs', async () => {
+    const core = makeCore({
+      ...defaultInputs,
+      cache_url: 'http://cache-url-foo'
+    })
+    await run(core)
+    expect(core.setFailed).not.toHaveBeenCalled()
+    expect(bazelrc()).toEqual(
+      defaultBazelOutput.replace(
+        'grpcs://cas-demo-prefix.build-faster.nativelink.net',
+        'http://cache-url-foo'
+      )
+    )
+  })
+
+  it.each(['api_key', 'account', 'prefix'])(
+    'still requires %s when no cache_url is given',
+    async (missing) => {
+      const inputs: Record<string, string> = { ...defaultInputs }
+      delete inputs[missing]
+      const core = makeCore(inputs)
+      await run(core)
+      expect(core.setFailed).toHaveBeenCalledWith(
+        `Input ${missing} is required but was not provided`
+      )
+      expect(bazelrc()).toBeUndefined()
+    }
+  )
+
+  it('omits the buck2 header when no api key is given', async () => {
+    const core = makeCore({
+      cache_url: 'grpcs://cache.example.com',
+      build_system: 'buck2'
+    })
+    await run(core)
+    expect(core.setFailed).not.toHaveBeenCalled()
+    const buckconfig = vol.toJSON()[`${process.cwd()}/.buckconfig`] as string
+    expect(buckconfig).toContain('cas_address = cache.example.com:443')
+    expect(buckconfig).not.toContain('http_headers')
+  })
+
+  it('says when no api key header is sent, and only then', async () => {
+    const noKey = makeCore({ cache_url: 'grpcs://cache.example.com' })
+    await run(noKey)
+    expect(noKey.info).toHaveBeenCalledWith(
+      expect.stringContaining('no x-nativelink-api-key header is sent')
+    )
+
+    const withKey = makeCore({
+      cache_url: 'grpcs://cache.example.com',
+      api_key: 'self-hosted-key'
+    })
+    await run(withKey)
+    expect(withKey.info).not.toHaveBeenCalledWith(
+      expect.stringContaining('no x-nativelink-api-key header')
+    )
+
+    const cloud = makeCore(defaultInputs)
+    await run(cloud)
+    expect(cloud.info).not.toHaveBeenCalledWith(
+      expect.stringContaining('no x-nativelink-api-key header')
+    )
+  })
+
+  it('skips attribution with a warning when no build events are sent', async () => {
+    const core = makeCore({
+      cache_url: 'grpcs://cache.example.com',
+      attribution_url: 'https://attribution.example.com'
+    })
+    await run(core)
+    expect(core.setFailed).not.toHaveBeenCalled()
+    expect(core.warning).toHaveBeenCalledWith(
+      expect.stringContaining('attribution was skipped')
+    )
+    expect(core.getIDToken).not.toHaveBeenCalled()
+    expect(bazelrc()).not.toContain('--bes_keywords')
+  })
+})

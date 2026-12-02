@@ -154,9 +154,26 @@ async function fetchBuildTicket(
 
 export async function run(core: CoreType): Promise<void> {
   try {
-    const apiKey = core.getInput('api_key', { required: true })
-    const account = core.getInput('account', { required: true })
-    const prefix = core.getInput('prefix', { required: true })
+    // A cache_url means the caller brings their own endpoint (self-hosted
+    // NativeLink, or a custom address). Nothing else is derivable from a
+    // NativeLink Cloud account then, so the Cloud identity inputs become
+    // optional. Without a cache_url they stay required: every default below is
+    // built from them.
+    let cacheUrl = core.getInput('cache_url')
+    const cloudInputsRequired = cacheUrl === ''
+    const apiKey = core.getInput('api_key', { required: cloudInputsRequired })
+    const account = core.getInput('account', { required: cloudInputsRequired })
+    const prefix = core.getInput('prefix', { required: cloudInputsRequired })
+    // Say so when no key is sent: correct for a server without API-key auth
+    // (open-source NativeLink), but a deployment that issues keys would only
+    // fail later, at build time, without this hint.
+    if (!cloudInputsRequired && apiKey === '') {
+      core.info(
+        'NativeLink: no api_key given, so no x-nativelink-api-key header is sent. ' +
+          'This is correct for a NativeLink server without API-key authentication; ' +
+          'if your deployment issues API keys, set api_key.'
+      )
+    }
     let raw_environment = core.getInput('environment')
     if (raw_environment === '') {
       raw_environment = 'prod'
@@ -166,7 +183,6 @@ export async function run(core: CoreType): Promise<void> {
     }
     const environment = raw_environment as Environment
 
-    let cacheUrl = core.getInput('cache_url')
     if (cacheUrl === '') {
       if (environment === 'prod') {
         cacheUrl = `grpcs://cas-${prefix}.build-faster.nativelink.net`
@@ -175,8 +191,13 @@ export async function run(core: CoreType): Promise<void> {
       }
     }
 
+    // The build-event defaults point at NativeLink Cloud and are derived from
+    // the prefix and account. With neither given there is nothing to derive
+    // from, and a Cloud hostname built from an empty prefix would fail the
+    // build at upload time (Bazel exits 38 when the BES upload fails), so the
+    // build-event lines are left out instead.
     let besUrl = core.getInput('bes_url')
-    if (besUrl === '') {
+    if (besUrl === '' && prefix !== '') {
       if (environment === 'prod') {
         besUrl = `grpcs://bes-${prefix}.build-faster.nativelink.net`
       } else {
@@ -185,7 +206,7 @@ export async function run(core: CoreType): Promise<void> {
     }
 
     let besResultsUrl = core.getInput('bes_results_url')
-    if (besResultsUrl === '') {
+    if (besResultsUrl === '' && account !== '') {
       if (environment === 'prod') {
         besResultsUrl = `https://app.nativelink.com/a/${account}/build`
       } else {
@@ -224,12 +245,24 @@ export async function run(core: CoreType): Promise<void> {
         }
       }
 
-      let bazelConfig = `build --remote_cache=${cacheUrl}
-build --remote_header=x-nativelink-api-key=${apiKey}
-build --bes_backend=${besUrl}
-build --bes_header=x-nativelink-api-key=${apiKey}
-build --bes_results_url=${besResultsUrl}
-build --remote_timeout=${remoteTimeout}`
+      // Each line only when its value exists. An empty header value would send
+      // a blank credential, and an empty --bes_backend or --bes_results_url is
+      // not "off" but a malformed flag.
+      const bazelLines = [`build --remote_cache=${cacheUrl}`]
+      if (apiKey !== '') {
+        bazelLines.push(`build --remote_header=x-nativelink-api-key=${apiKey}`)
+      }
+      if (besUrl !== '') {
+        bazelLines.push(`build --bes_backend=${besUrl}`)
+        if (apiKey !== '') {
+          bazelLines.push(`build --bes_header=x-nativelink-api-key=${apiKey}`)
+        }
+      }
+      if (besResultsUrl !== '') {
+        bazelLines.push(`build --bes_results_url=${besResultsUrl}`)
+      }
+      bazelLines.push(`build --remote_timeout=${remoteTimeout}`)
+      let bazelConfig = bazelLines.join('\n')
 
       // Only when the user supplied one: an empty --remote_executor is not
       // "no remote execution", it is a Bazel error.
@@ -239,8 +272,13 @@ build --remote_timeout=${remoteTimeout}`
 
       // Build attribution, when configured. Appended to the same .bazelrc the
       // cache settings go in, so the customer does not have to thread a flag
-      // through their own build command.
-      if (attributionUrl !== '') {
+      // through their own build command. The ticket travels as a BES keyword,
+      // so without a BES backend there is nothing to carry it.
+      if (attributionUrl !== '' && besUrl === '') {
+        core.warning(
+          'NativeLink build attribution needs build events, but no bes_url is set; attribution was skipped.'
+        )
+      } else if (attributionUrl !== '') {
         let audience = core.getInput('attribution_audience')
         if (audience === '') {
           audience = 'nativelink.com'
@@ -291,7 +329,9 @@ build --remote_timeout=${remoteTimeout}`
           action_cache_address: cacheUrl.replace('grpcs://', '') + ':443',
           cas_address: cacheUrl.replace('grpcs://', '') + ':443',
           tls: true,
-          http_headers: `x-nativelink-api-key:${apiKey}`
+          ...(apiKey !== ''
+            ? { http_headers: `x-nativelink-api-key:${apiKey}` }
+            : {})
         }
       }
       if (existingBuck2config !== '') {

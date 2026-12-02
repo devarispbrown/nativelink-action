@@ -26,6 +26,20 @@ be right: your cache, build-event and scheduler endpoints are your own, so pass
 `cache_url`, `bes_url` and `scheduler_url` explicitly. Take the values from the
 NativeLink application for your deployment rather than constructing them.
 
+Once `cache_url` is set, `account` and `prefix` are optional, and so is
+`api_key`. The API key header is sent only when `api_key` is given, and build
+events are sent only when `bes_url` is given. If your NativeLink server does not
+use API keys (for example, open-source NativeLink), `cache_url` is the only
+input you need:
+
+```yaml
+- uses: TraceMachina/nativelink-action@v0
+  with:
+    cache_url: grpcs://cache.example.com
+```
+
+If your deployment issues API keys, keep passing `api_key`.
+
 ## Usage
 
 Three inputs are required — `api_key`, `account` and `prefix` — and all three
